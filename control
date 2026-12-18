@@ -1,8 +1,10 @@
-Package: com.user.warelay14.railonebypass
+Package: com.shivnath.railonebypass
 Name: WARailOneBypass
 Version: 0.20.0
 Architecture: iphoneos-arm
 Depends: firmware (>= 14.0), mobilesubstrate
+Conflicts: com.user.warelay14.railonebypass
+Replaces: com.user.warelay14.railonebypass
 Maintainer: MasterShivnath007
 Author: MasterShivnath007
 Section: Tweaks

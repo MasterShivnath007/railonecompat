@@ -28,8 +28,11 @@ Jailbreak-detection bypass for the RailOne app (`org.cris.aikyam`) on iOS 14.
 3. Launch RailOne. The jailbreak gate should be dismissed automatically; if it
    reappears, background/foreground the app once.
 
-Package: `com.user.warelay14.railonebypass` 0.20.0 —
-`com.user.warelay14.railonebypass_0.20.0_iphoneos-arm.deb`.
+Package: `com.shivnath.railonebypass` 0.20.0 —
+`com.shivnath.railonebypass_0.20.0_iphoneos-arm.deb`.
+
+Upgrading from the earlier `com.user.warelay14.railonebypass` id is handled by
+`Conflicts` / `Replaces`, so the old package is removed on install.
 
 ## Runner patch + `libRailOneCompat` (separate, manual step)
 
@@ -71,7 +74,7 @@ repackage/install the IPA over your own copy of the app.
 THEOS=$HOME/theos make clean package FINALPACKAGE=1
 ```
 
-Output: `packages/com.user.warelay14.railonebypass_0.20.0_iphoneos-arm.deb`.
+Output: `packages/com.shivnath.railonebypass_0.20.0_iphoneos-arm.deb`.
 
 ## Source
 
