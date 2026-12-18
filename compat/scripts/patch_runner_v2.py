@@ -24,7 +24,7 @@ print('END', end, 'FIRST_SECT', first_sect_off, 'SPACE', (first_sect_off - end) 
 print('LAST_LIBS', libs[-3:])
 if not libs[-1][1].endswith('libRailOneCompat.dylib'):
     print('UNEXPECTED_LAST_LIB'); raise SystemExit(1)
-name = b'/usr/lib/libRailOneBypass.dylib\0'
+name = b'/usr/lib/libRailOneCompat.dylib\0'
 cmdsize = (24 + len(name) + 7) & ~7
 if first_sect_off is None or first_sect_off - end < cmdsize:
     print('SPACE_INSUFFICIENT'); raise SystemExit(1)

@@ -18,7 +18,7 @@ static void wr_hit(SEL cmd, const char *val) {
         const char *home = getenv("HOME");
         if (!home) return;
         char path[512];
-        snprintf(path, sizeof(path), "%s/Documents/wrb-hits.txt", home);
+        snprintf(path, sizeof(path), "%s/Documents/rc-hits.txt", home);
         int fd = open(path, O_WRONLY|O_CREAT|O_APPEND, 0644);
         if (fd < 0) return;
         const char *sel = sel_getName(cmd);
@@ -44,7 +44,7 @@ static BOOL WRHas(NSString *low, NSArray *keys) {
     return NO;
 }
 
-static void WRBHookByEncoding(Class c, Method m, NSString *selectorName, BOOL isClass) {
+static void RCHookByEncoding(Class c, Method m, NSString *selectorName, BOOL isClass) {
     @try {
         const char *enc = method_getTypeEncoding(m);
         char t = enc ? enc[0] : 0;
@@ -79,7 +79,7 @@ static void WRBHookByEncoding(Class c, Method m, NSString *selectorName, BOOL is
     }
 }
 
-static void WRBScanClasses(void) {
+static void RCScanClasses(void) {
     @try {
         unsigned int n = objc_getClassList(NULL, 0);
         Class *buf = (Class *)calloc(n ? n : 1, sizeof(Class));
@@ -121,7 +121,7 @@ static void WRBScanClasses(void) {
                     const char *enc = method_getTypeEncoding(ms[j]);
                     WLog(@"method %@ %@%@ enc=%s", cn, cm ? @"+" : @"-", sn, enc ? enc : "?"); lines++;
                     if (enc && (enc[0] == 'v')) { WLog(@"hook SKIP void %@ %@", cn, sn); continue; }
-                    WRBHookByEncoding(c, ms[j], sn, cm ? YES : NO);
+                    RCHookByEncoding(c, ms[j], sn, cm ? YES : NO);
                 }
                 if (ms) free(ms);
             }
@@ -144,9 +144,9 @@ static void WLog(NSString *fmt, ...) {
         NSString *line = [NSString stringWithFormat:@"[%@] %@\n", [df stringFromDate:[NSDate date]], msg];
         const char *u = [line UTF8String];
         const char *paths[4] = { NULL, NULL, NULL, NULL };
-        paths[0] = "/var/mobile/Library/Logs/WARailOneBypass.log";
+        paths[0] = "/var/mobile/Library/Logs/RailOneCompat.log";
         NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
-        if (docs) paths[1] = [[docs stringByAppendingPathComponent:@"WARailOneBypass.log"] UTF8String];
+        if (docs) paths[1] = [[docs stringByAppendingPathComponent:@"RailOneCompat.log"] UTF8String];
         for (int i = 0; i < 2; i++) {
             @try {
                 if (paths[i]) {
@@ -156,7 +156,7 @@ static void WLog(NSString *fmt, ...) {
             } @catch (id ex) {
             }
         }
-        NSLog(@"[WRB] %@", msg);
+        NSLog(@"[RC] %@", msg);
     } @catch (id ex) {
     }
 }
@@ -196,7 +196,7 @@ static void WRHookEither(Class c, const char *sel, IMP imp) {
     }
 }
 
-static void WRBListMethods(Class c, BOOL classMethods) {
+static void RCListMethods(Class c, BOOL classMethods) {
     @try {
         if (!c) { WLog(@"class ABSENT introspection"); return; }
         WLog(@"class PRESENT %@ (%@)", NSStringFromClass(c), classMethods ? @"meta" : @"instance");
@@ -220,7 +220,7 @@ static void WRBListMethods(Class c, BOOL classMethods) {
     }
 }
 
-static void WRBHookMetaBOOL(Class c, NSArray *names) {
+static void RCHookMetaBOOL(Class c, NSArray *names) {
     @try {
         if (!c) return;
         Class mc = object_getClass(c);
@@ -297,7 +297,7 @@ static void wra_logmsg(const char *key, const char *val) {
         const char *home = getenv("HOME");
         if (!home) return;
         char path[512];
-        snprintf(path, sizeof(path), "%s/Documents/wrb-hits.txt", home);
+        snprintf(path, sizeof(path), "%s/Documents/rc-hits.txt", home);
         int fd = open(path, O_WRONLY|O_CREAT|O_APPEND, 0644);
         if (fd < 0) return;
         char buf[256];
@@ -416,7 +416,7 @@ static void wra_dumpScreenTo(UIViewController *vc, NSString *pngName, NSString *
 }
 
 static void wra_dumpScreen(UIViewController *vc) {
-    wra_dumpScreenTo(vc, @"wrb-screen.png", @"wrb-ui.txt");
+    wra_dumpScreenTo(vc, @"rc-screen.png", @"rc-ui.txt");
     wra_logmsg("diagDump", "ok");
 }
 
@@ -523,7 +523,7 @@ static void wra_dumpControls(void) {
         const char *home = getenv("HOME");
         if (home) {
             char path[512];
-            snprintf(path, sizeof(path), "%s/Documents/wrb-controls.txt", home);
+            snprintf(path, sizeof(path), "%s/Documents/rc-controls.txt", home);
             NSData *data = [out dataUsingEncoding:NSUTF8StringEncoding];
             if (data) [data writeToFile:[NSString stringWithUTF8String:path] atomically:YES];
         }
@@ -614,7 +614,7 @@ static void wra_afterDiag(void) {
                     const char *home = getenv("HOME");
                     if (home) {
                         char path[512];
-                        snprintf(path, sizeof(path), "%s/Documents/wrb-after.txt", home);
+                        snprintf(path, sizeof(path), "%s/Documents/rc-after.txt", home);
                         NSData *data = [out dataUsingEncoding:NSUTF8StringEncoding];
                         if (data) [data writeToFile:[NSString stringWithUTF8String:path] atomically:YES];
                     }
@@ -742,7 +742,7 @@ static void wra_registerWatchNotifications(void) {
     }
 }
 
-__attribute__((constructor)) static void WRBStart(void) {
+__attribute__((constructor)) static void RCStart(void) {
     @autoreleasepool {
         WLog(@"ctor entered");
         NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
@@ -777,8 +777,8 @@ __attribute__((constructor)) static void WRBStart(void) {
             ];
             for (NSString *cn in introspect) {
                 Class c = objc_getClass([cn UTF8String]);
-                WRBListMethods(c, NO);
-                WRBListMethods(c, YES);
+                RCListMethods(c, NO);
+                RCListMethods(c, YES);
             }
             @try {
                 Class tc = objc_getClass("TweakCheck");
@@ -788,10 +788,10 @@ __attribute__((constructor)) static void WRBStart(void) {
                     else WLog(@"missing TweakCheck checkMethod");
                 } else WLog(@"TweakCheck class ABSENT");
             } @catch (id ex) { WLog(@"TweakCheck hook error %@", [ex description]); }
-            WRBHookMetaBOOL(objc_getClass("_TtC16IOSSecuritySuite16JailbreakChecker"), @[@"amIJailbroken", @"amITampered", @"amIRunInEmulator", @"amIDebugged"]);
-            WRBHookMetaBOOL(objc_getClass("_TtC16IOSSecuritySuite15DebuggerChecker"), @[@"amIDebugged"]);
-            WRBHookMetaBOOL(objc_getClass("_TtC16IOSSecuritySuite15EmulatorChecker"), @[@"amIRunInEmulator"]);
-            WRBScanClasses();
+            RCHookMetaBOOL(objc_getClass("_TtC16IOSSecuritySuite16JailbreakChecker"), @[@"amIJailbroken", @"amITampered", @"amIRunInEmulator", @"amIDebugged"]);
+            RCHookMetaBOOL(objc_getClass("_TtC16IOSSecuritySuite15DebuggerChecker"), @[@"amIDebugged"]);
+            RCHookMetaBOOL(objc_getClass("_TtC16IOSSecuritySuite15EmulatorChecker"), @[@"amIRunInEmulator"]);
+            RCScanClasses();
             WRInstallPluginHook();
             WLog(@"JailbreakChecker %@", objc_getClass("_TtC16IOSSecuritySuite16JailbreakChecker") ? @"present" : @"absent");
             WLog(@"auto-accept driver starting");
