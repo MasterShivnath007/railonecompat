@@ -1,0 +1,140 @@
+#!/bin/sh
+# RailOneCompat postinst v0.21.1
+# Finds the RailOne app by bundle id, backs up the original Runner once,
+# adds the LC_LOAD_DYLIB for /usr/lib/libRailOneCompat.dylib, fixes the two
+# chained-fixup ordinals, and re-signs with the original entitlements.
+# Silent, exit 0 when the app is absent or anything is unclear.
+
+LOG=/var/mobile/Library/Logs/RailOneCompat.log
+HELPER=/usr/libexec/railonecompat-patch
+LIB=/usr/lib/libRailOneCompat.dylib
+BKDIR=/var/root/railonecompat-backups
+BACKUP=$BKDIR/Runner.orig
+ENT=$BKDIR/Runner.entitlements
+BUNDLE=org.cris.aikyam
+
+mkdir -p "$(dirname "$LOG")" 2>/dev/null
+: > "$LOG" 2>/dev/null || LOG=/dev/null
+
+log() {
+    printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG" 2>/dev/null
+}
+
+log "=== RailOneCompat postinst v0.21.1 start ==="
+
+# 1) Locate Runner.app by bundle id (plutil -extract is unavailable on iOS 14)
+APP=
+for p in /var/containers/Bundle/Application/*/Runner.app \
+         /var/containers/Bundle/Application/*/*.app \
+         /Applications/*.app; do
+    [ -f "$p/Info.plist" ] || continue
+    if grep -aq "$BUNDLE" "$p/Info.plist" 2>/dev/null; then
+        APP=$p
+        break
+    fi
+done
+
+if [ -z "$APP" ]; then
+    log "Runner.app ($BUNDLE) not found; nothing to patch. exit 0"
+    log "=== RailOneCompat postinst done (no app) ==="
+    exit 0
+fi
+log "Found app: $APP"
+
+BIN=$APP/Runner
+if [ ! -f "$BIN" ]; then
+    log "Runner binary not found at $BIN; exit 0"
+    exit 0
+fi
+if [ ! -x "$HELPER" ]; then
+    log "helper $HELPER missing/not executable; exit 0"
+    exit 0
+fi
+if [ ! -f "$LIB" ]; then
+    log "library $LIB missing; exit 0"
+    exit 0
+fi
+
+# 2) Already-patched probe: helper exits 2 when libRailOneCompat LC is present
+PROBE=$(mktemp /tmp/railonecompat-probe.XXXXXX 2>/dev/null) || PROBE=/tmp/railonecompat-probe.$$
+"$HELPER" "$BIN" "$PROBE" >/dev/null 2>&1
+prc=$?
+rm -f "$PROBE" 2>/dev/null
+if [ "$prc" -eq 2 ]; then
+    log "Runner already patched (helper exit 2); skipping patch."
+    log "=== RailOneCompat postinst done (already patched) ==="
+    exit 0
+fi
+log "Runner not patched (helper probe exit $prc); proceeding"
+
+# 3) One-time backup of the original binary
+mkdir -p "$BKDIR" 2>/dev/null
+if [ ! -f "$BACKUP" ]; then
+    if cp -p "$BIN" "$BACKUP" 2>/dev/null; then
+        log "Backed up original Runner -> $BACKUP"
+    else
+        log "WARNING: failed to back up original Runner"
+    fi
+else
+    log "Existing backup present: $BACKUP"
+fi
+
+# 4) Remember owner/mode so the patched binary is installed identically
+owner=$(stat -c '%u:%g' "$BIN" 2>/dev/null) || owner=33:33
+mode=$(stat -c '%a' "$BIN" 2>/dev/null) || mode=755
+[ -n "$owner" ] || owner=33:33
+[ -n "$mode" ] || mode=755
+log "Original owner=$owner mode=$mode"
+
+# 5) Capture entitlements BEFORE patching
+if ldid -e "$BIN" > "$ENT" 2>/dev/null && [ -s "$ENT" ]; then
+    log "Entitlements extracted -> $ENT"
+else
+    : > "$ENT" 2>/dev/null
+    log "No entitlements extracted (ldid -e empty/failed); will sign with empty set"
+fi
+
+# 6) Patch into a temp file.
+# NOTE: ldid -S embeds the signed file's basename in the code-sign requirement
+# CN, so this name must stay exactly "Runner-patched" (any $$/suffix changes
+# the embedded CN and the binary fails to launch).
+PATCHED=$BKDIR/Runner-patched
+OUT=$BKDIR/helper.$$
+"$HELPER" "$BIN" "$PATCHED" > "$OUT" 2>&1
+hrc=$?
+while IFS= read -r line; do log "helper: $line"; done < "$OUT" 2>/dev/null
+rm -f "$OUT" 2>/dev/null
+
+if [ "$hrc" -ne 0 ] || [ ! -f "$PATCHED" ]; then
+    log "Helper failed (exit $hrc); leaving Runner untouched. exit 0"
+    rm -f "$PATCHED" 2>/dev/null
+    exit 0
+fi
+
+# 7) Re-sign the patched binary with the original entitlements
+if [ -s "$ENT" ]; then
+    if ldid -S"$ENT" "$PATCHED" >> "$LOG" 2>&1; then
+        log "Re-signed patched Runner with original entitlements"
+    else
+        log "WARNING: ldid -S<entitlements> failed"
+    fi
+else
+    if ldid -S "$PATCHED" >> "$LOG" 2>&1; then
+        log "Re-signed patched Runner with empty entitlements"
+    else
+        log "WARNING: ldid -S failed"
+    fi
+fi
+
+# 8) Install over the original, preserving owner/mode
+if cp "$PATCHED" "$BIN" 2>/dev/null; then
+    chown "$owner" "$BIN" 2>/dev/null
+    chmod "$mode" "$BIN" 2>/dev/null
+    log "Installed patched Runner: size=$(stat -c '%s' "$BIN" 2>/dev/null) owner=$(stat -c '%u:%g' "$BIN" 2>/dev/null) mode=$(stat -c '%a' "$BIN" 2>/dev/null)"
+else
+    log "WARNING: failed to install patched Runner over $BIN"
+fi
+rm -f "$PATCHED" 2>/dev/null
+
+log "=== RailOneCompat postinst done ==="
+exit 0

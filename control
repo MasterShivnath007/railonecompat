@@ -1,11 +1,10 @@
 Package: com.shivnath.railonecompat
 Name: RailOneCompat
-Version: 0.20.0
+Version: 0.21.1
 Architecture: iphoneos-arm
 Depends: firmware (>= 14.0), mobilesubstrate
 Conflicts: com.user.warelay14.railonebypass, com.shivnath.railonebypass
 Replaces: com.user.warelay14.railonebypass, com.shivnath.railonebypass
-Maintainer: MasterShivnath007
-Author: MasterShivnath007
+Maintainer: local
 Section: Tweaks
-Description: RailOne (org.cris.aikyam) iOS 14 jailbreak-detection compatibility fix for iOS 14.3: neutralises IOSSecuritySuite/AppProtectt/CYF/RJSniffer probes and dismisses the AppProtect gate. Also installs the libRailOneCompat libc++ shim for the patched Runner binary.
+Description: RailOne (org.cris.aikyam) iOS 14 jailbreak-detection compatibility fix (IOSSecuritySuite/AppProtectt/CYF/RJSniffer) + gate dismissal; postinst auto-patches and re-signs the Runner binary on install.
