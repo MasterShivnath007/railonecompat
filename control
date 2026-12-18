@@ -1,0 +1,9 @@
+Package: com.user.warelay14.railonebypass
+Name: WARailOneBypass
+Version: 0.20.0
+Architecture: iphoneos-arm
+Depends: firmware (>= 14.0), mobilesubstrate
+Maintainer: MasterShivnath007
+Author: MasterShivnath007
+Section: Tweaks
+Description: RailOne (org.cris.aikyam) jailbreak-detection bypass for iOS 14.3: neutralises IOSSecuritySuite/AppProtectt/CYF/RJSniffer probes and dismisses the AppProtect gate. Also installs the libRailOneCompat libc++ shim for the patched Runner binary.
