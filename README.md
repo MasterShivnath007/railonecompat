@@ -29,29 +29,6 @@ needed. **Do not add RailOne entries in 3DAppVersionSpoofer, Shadow or !ABypass*
 (and keep A-Bypass off for RailOne); the tweak and install-time fix handle
 everything.
 
-## What the package does
-
-`RailOneCompat.dylib` (MobileSubstrate, filter `org.cris.aikyam`) plus
-`/usr/lib/libRailOneCompat.dylib` handle the jailbreak-detection hooks
-(IOSSecuritySuite / AppProtectt / CYF / RJSniffer) and gate dismissal, and
-supply a libc++ symbol missing from iOS 14.3.
-
-On install, `postinst` finds `Runner.app` by bundle id and runs
-`/usr/libexec/railonecompat-patch-ios`:
-
-1. adds `LC_LOAD_DYLIB` `/usr/lib/libRailOneCompat.dylib` and rewrites the two
-   chained-fixup ordinals for the missing libc++ symbol
-   `__ZTTNSt3__118basic_stringstreamIcNS_11char_traitsIcEENS_9allocatorIcEEEE`;
-2. applies the **FairPlay encrypted-page workaround**: sets
-   `LC_ENCRYPTION_INFO_64.cryptid = 0` and copies the bundled plaintext 4 KB
-   page to file offset `0x18000` (`/usr/share/railonecompat/railone_page_0x18000.bin`);
-3. re-signs with the original entitlements (`ldid -S<entitlements>`) and
-   installs over `Runner` preserving owner/mode.
-
-The original binary is backed up once to
-`/var/root/railonecompat-backups/Runner.orig`; re-installing is safe (the helper
-reports `ALREADY_FIXED` and skips).
-
 ## Troubleshooting
 
 - **Check the install log:** `/var/mobile/Library/Logs/RailOneCompat.log` shows
