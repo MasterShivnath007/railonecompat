@@ -1,6 +1,6 @@
 Package: com.shivnath.railonecompat
 Name: RailOneCompat
-Version: 0.22.0
+Version: 0.22.1
 Architecture: iphoneos-arm
 Depends: firmware (>= 14.0), mobilesubstrate
 Conflicts: com.user.warelay14.railonebypass, com.shivnath.railonebypass

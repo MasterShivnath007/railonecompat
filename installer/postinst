@@ -1,5 +1,5 @@
 #!/bin/sh
-# RailOneCompat postinst v0.22.0
+# RailOneCompat postinst v0.22.1
 # Finds the RailOne app by bundle id, backs up the original Runner once,
 # runs the helper which adds the LC_LOAD_DYLIB for /usr/lib/libRailOneCompat.dylib,
 # fixes the two chained-fixup ordinals, sets LC_ENCRYPTION_INFO_64 cryptid=0 and
@@ -23,7 +23,30 @@ log() {
     printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG" 2>/dev/null
 }
 
-log "=== RailOneCompat postinst v0.22.0 start ==="
+log "=== RailOneCompat postinst v0.22.1 start ==="
+
+# 0) v0.22.1: remove stale pre-rename WARailOneBypass leftovers (symlinks,
+# old logs/probes) and keep the TweakInject copy in sync with DynamicLibraries.
+DL=/Library/MobileSubstrate/DynamicLibraries
+TI=/usr/lib/TweakInject
+for f in "$DL/WARailOneBypass.dylib" "$DL/WARailOneBypass.plist" \
+         "$TI/WARailOneBypass.dylib" "$TI/WARailOneBypass.plist" \
+         /var/mobile/Library/Logs/WARailOneBypass.log; do
+    if [ -e "$f" ] || [ -L "$f" ]; then
+        rm -f "$f" 2>/dev/null && log "removed stale $f"
+    fi
+done
+for d in /var/mobile/Containers/Data/Application/*/Documents; do
+    for f in "$d/WARailOneBypass.log" "$d/wrb_probe.log" "$d/wrb-hits.txt"; do
+        [ -e "$f" ] && rm -f "$f" 2>/dev/null && log "removed stale $f"
+    done
+done
+if [ -d "$TI" ] && [ -f "$DL/RailOneCompat.dylib" ]; then
+    cp -f "$DL/RailOneCompat.dylib" "$TI/RailOneCompat.dylib" 2>/dev/null
+    cp -f "$DL/RailOneCompat.plist" "$TI/RailOneCompat.plist" 2>/dev/null
+    chmod 644 "$TI/RailOneCompat.dylib" "$TI/RailOneCompat.plist" 2>/dev/null
+    log "synced TweakInject RailOneCompat.dylib/plist"
+fi
 
 # 1) Locate Runner.app by bundle id (plutil -extract is unavailable on iOS 14)
 APP=
