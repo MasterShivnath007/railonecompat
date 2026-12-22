@@ -9,7 +9,12 @@
 #import <unistd.h>
 #import <fcntl.h>
 #import <dispatch/dispatch.h>
+#import <mach-o/dyld.h>
 #include <stdlib.h>
+#include <stdint.h>
+#include <strings.h>
+#include <errno.h>
+#include <sys/stat.h>
 
 static void WLog(NSString *fmt, ...);
 
@@ -37,6 +42,7 @@ static id wr_retObjEmpty(id self, SEL _cmd) { wr_hit(_cmd, "@empty"); return @""
 static id wr_retObjArray(id self, SEL _cmd) { wr_hit(_cmd, "@[]"); return @[]; }
 static id wr_retZeroNum(id self, SEL _cmd) { wr_hit(_cmd, "@0"); return @0; }
 static unsigned int wr_zeroInt(id self, SEL _cmd) { wr_hit(_cmd, "0"); return 0; }
+static int wr_negOneInt(id self, SEL _cmd) { wr_hit(_cmd, "-1"); return -1; }
 static long long wr_zeroLong(id self, SEL _cmd) { wr_hit(_cmd, "0"); return 0; }
 
 static BOOL WRHas(NSString *low, NSArray *keys) {
@@ -67,7 +73,10 @@ static void RCHookByEncoding(Class c, Method m, NSString *selectorName, BOOL isC
             imp = (IMP)wr_zeroLong; kind = @"long";
         } else if (t == 'i' || t == 'I' || t == 's' || t == 'S') {
             if (!WRHas(low, intKeys)) { WLog(@"hook SKIP int-class %@ %@", NSStringFromClass(c), selectorName); return; }
-            imp = (IMP)wr_zeroInt; kind = @"int";
+            // AppProtecttXC TweakCheck -checkMethod returns an open() fd for
+            // /var/lib/dpkg/status, or -1 when absent. -1 is the clean value.
+            if ([low rangeOfString:@"checkmethod"].location != NSNotFound) { imp = (IMP)wr_negOneInt; kind = @"int(-1)"; }
+            else { imp = (IMP)wr_zeroInt; kind = @"int"; }
         } else {
             WLog(@"hook SKIP enc=%s %@ %@", enc ? enc : "?", NSStringFromClass(c), selectorName);
             return;
@@ -742,6 +751,345 @@ static void wra_registerWatchNotifications(void) {
     }
 }
 
+// ===== 0.22.2 runtime concealment primitives (AppProtectt rule 54/80/81) =====
+
+static const char *rc_suspiciousPathKeys[] = {
+    "abpattern", "cydia", "sileo", "zebra", "/var/jb", "/var/lib/dpkg",
+    "/var/cache/apt", "/etc/apt", "/usr/sbin/sshd", "/usr/bin/ssh", "/bin/bash",
+    "/usr/libexec/ssh-keysign", "/library/mobilesubstrate", "/usr/lib/tweakinject",
+    "libsubstrate", "libsubstitute", "libhooker", "/private/var/lib/apt",
+    "/var/mobile/library/sileo", "/var/mobile/library/cydia",
+    "/applications/cydia.app", "/applications/sileo.app", "/applications/zebra.app",
+    "/.installed_unc0ver", "/.bootstrapped", "/.cydia_no_stash", "/.bootstrapped_electra",
+    "/usr/lib/abdyl", "/usr/lib/absubloader", "frida-server", "frida",
+    "/usr/lib/libjailbreak", "/usr/libexec/cydia", "/var/lib/cydia", "/private/var/lib/cydia",
+    "/private/var/tmp/cydia.log", "/usr/share/jailbreak", "/jb/", "/var/lib/undecimus",
+    "/library/preferencebundles/", "/applications/flyjb.app", "/applications/icy.app",
+    "/applications/rockapp.app", "/applications/blackra1n.app", "/applications/sbsettings.app",
+    "/applications/winterboard.app", "/applications/intelliscreen.app", "/applications/fakecarrier.app",
+    "/usr/lib/substrate", "/var/binpack", "/private/var/stash", "/var/log/syslog",
+    "/var/log/apt", "/private/var/log/apt", "/var/lib/apt", NULL
+};
+
+static const char *rc_suspiciousImageKeys[] = {
+    "tweakinject", "dynamiclibraries", "substrate", "substitute", "libhooker",
+    "appsync", "railonecompat", "/var/jb", "cydia", "sileo", "zebra", "unc0ver",
+    "taurine", "checkra1n", "frida", "abypass", "flyjb", "roothide", "systemhook",
+    "electra", "abdyld", "absubloader", "sslkillswitch", "cynject", "rocketbootstrap",
+    "preferenceloader", "cephei", "weeloader", "mobilesubstrate", "substrateloader",
+    "substrateinserter", "substratebootstrap", "libsubstitute", "libinject", NULL
+};
+
+static NSArray *RCSuspiciousSchemes(void) {
+    static NSArray *a = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        a = @[@"sileo", @"cydia", @"zebra", @"zbra", @"installer", @"filza", @"activator",
+              @"newterm", @"undecimus", @"checkra1n", @"unc0ver", @"taurine", @"jailbreak",
+              @"trollstore", @"substrate", @"libhooker"];
+    });
+    return a;
+}
+
+static BOOL rc_isSuspiciousCStringPath(const char *p) {
+    if (!p) return NO;
+    for (int i = 0; rc_suspiciousPathKeys[i]; i++) {
+        if (strcasestr(p, rc_suspiciousPathKeys[i])) return YES;
+    }
+    return NO;
+}
+
+static BOOL rc_isSuspiciousPath(NSString *p) {
+    if (![p isKindOfClass:[NSString class]] || [p length] == 0) return NO;
+    return rc_isSuspiciousCStringPath([p UTF8String]);
+}
+
+static BOOL rc_isSuspiciousImageName(const char *n) {
+    if (!n) return NO;
+    for (int i = 0; rc_suspiciousImageKeys[i]; i++) {
+        if (strcasestr(n, rc_suspiciousImageKeys[i])) return YES;
+    }
+    return NO;
+}
+
+static BOOL (*orig_rc_fileExists)(id, SEL, NSString *) = NULL;
+static BOOL (*orig_rc_fileExistsIsDir)(id, SEL, NSString *, BOOL *) = NULL;
+static BOOL (*orig_rc_canOpenURL)(id, SEL, NSURL *) = NULL;
+static unsigned int (*orig_rc_dyld_image_count)(void) = NULL;
+static const char *(*orig_rc_dyld_get_image_name)(uint32_t) = NULL;
+static FILE *(*orig_rc_fopen)(const char *, const char *) = NULL;
+static int (*orig_rc_stat)(const char *, struct stat *) = NULL;
+static int (*orig_rc_lstat)(const char *, struct stat *) = NULL;
+static int (*orig_rc_access)(const char *, int) = NULL;
+
+static BOOL repl_rc_fileExists(id self, SEL _cmd, NSString *path) {
+    if (rc_isSuspiciousPath(path)) return NO;
+    return orig_rc_fileExists ? orig_rc_fileExists(self, _cmd, path) : NO;
+}
+
+static BOOL repl_rc_fileExistsIsDir(id self, SEL _cmd, NSString *path, BOOL *isDir) {
+    if (rc_isSuspiciousPath(path)) { if (isDir) *isDir = NO; return NO; }
+    return orig_rc_fileExistsIsDir ? orig_rc_fileExistsIsDir(self, _cmd, path, isDir) : NO;
+}
+
+static BOOL repl_rc_canOpenURL(id self, SEL _cmd, NSURL *url) {
+    if ([url isKindOfClass:[NSURL class]]) {
+        NSString *sch = [[url scheme] lowercaseString];
+        if (sch) {
+            for (NSString *k in RCSuspiciousSchemes()) {
+                if ([sch rangeOfString:k].location != NSNotFound) return NO;
+            }
+        }
+        NSString *abs = [[url absoluteString] lowercaseString];
+        if (abs) {
+            for (NSString *k in RCSuspiciousSchemes()) {
+                if ([abs rangeOfString:[k stringByAppendingString:@"://"]].location != NSNotFound) return NO;
+            }
+        }
+    }
+    return orig_rc_canOpenURL ? orig_rc_canOpenURL(self, _cmd, url) : NO;
+}
+
+static unsigned int repl_rc_dyld_image_count(void) {
+    return orig_rc_dyld_image_count ? orig_rc_dyld_image_count() : 0;
+}
+
+static const char *repl_rc_dyld_get_image_name(uint32_t idx) {
+    const char *n = orig_rc_dyld_get_image_name ? orig_rc_dyld_get_image_name(idx) : NULL;
+    if (rc_isSuspiciousImageName(n)) return "/usr/lib/libSystem.B.dylib";
+    return n;
+}
+
+static FILE *repl_rc_fopen(const char *path, const char *mode) {
+    if (rc_isSuspiciousCStringPath(path)) return NULL;
+    return orig_rc_fopen ? orig_rc_fopen(path, mode) : NULL;
+}
+
+static int repl_rc_stat(const char *path, struct stat *sb) {
+    if (rc_isSuspiciousCStringPath(path)) { errno = ENOENT; return -1; }
+    return orig_rc_stat ? orig_rc_stat(path, sb) : -1;
+}
+
+static int repl_rc_lstat(const char *path, struct stat *sb) {
+    if (rc_isSuspiciousCStringPath(path)) { errno = ENOENT; return -1; }
+    return orig_rc_lstat ? orig_rc_lstat(path, sb) : -1;
+}
+
+static int repl_rc_access(const char *path, int mode) {
+    if (rc_isSuspiciousCStringPath(path)) { errno = ENOENT; return -1; }
+    return orig_rc_access ? orig_rc_access(path, mode) : -1;
+}
+
+static void RCHookInstRaw(Class c, const char *sel, IMP repl, IMP *origp) {
+    @try {
+        Method m = c ? class_getInstanceMethod(c, sel_registerName(sel)) : NULL;
+        if (!m) { WLog(@"conceal missing %@ %@", c ? NSStringFromClass(c) : @"(nil)", [NSString stringWithUTF8String:sel]); return; }
+        *origp = method_getImplementation(m);
+        method_setImplementation(m, repl);
+        WLog(@"conceal hooked %@ %@", NSStringFromClass(c), [NSString stringWithUTF8String:sel]);
+    } @catch (id ex) {
+    }
+}
+
+static void RCHookClassRaw(Class c, const char *sel, IMP repl, IMP *origp) {
+    @try {
+        Method m = c ? class_getClassMethod(c, sel_registerName(sel)) : NULL;
+        if (!m) { WLog(@"result missing %@ %@", c ? NSStringFromClass(c) : @"(nil)", [NSString stringWithUTF8String:sel]); return; }
+        if (origp) *origp = method_getImplementation(m);
+        method_setImplementation(m, repl);
+        WLog(@"result hooked %@ +%@", NSStringFromClass(c), [NSString stringWithUTF8String:sel]);
+    } @catch (id ex) {
+    }
+}
+
+// ----- 0.22.5 failproof rule-result sanitising + gate presentation block -----
+static BOOL rc_isThreatRuleId(id x) {
+    @try {
+        if ([x isKindOfClass:[NSString class]]) {
+            NSString *s = [(NSString *)x stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+            return [s isEqualToString:@"54"] || [s isEqualToString:@"80"] || [s isEqualToString:@"81"];
+        }
+        if ([x isKindOfClass:[NSNumber class]]) {
+            int v = [(NSNumber *)x intValue];
+            return v == 54 || v == 80 || v == 81;
+        }
+    } @catch (id e) {}
+    return NO;
+}
+
+static NSArray *rc_filteredRuleArray(id obj) {
+    if (![obj isKindOfClass:[NSArray class]]) return obj;
+    NSMutableArray *kept = [NSMutableArray array];
+    for (id e in (NSArray *)obj) {
+        BOOL drop = NO;
+        id rid = nil, mn = nil;
+        if ([e isKindOfClass:[NSDictionary class]]) {
+            NSDictionary *d = (NSDictionary *)e;
+            rid = [d objectForKey:@"ruleid"] ?: [d objectForKey:@"ruleId"];
+            mn = [d objectForKey:@"methodname"];
+        } else {
+            @try { rid = [e valueForKey:@"ruleid"]; } @catch (id ex) { rid = nil; }
+            @try { mn = [e valueForKey:@"methodname"]; } @catch (id ex) { mn = nil; }
+            if (!rid && [e respondsToSelector:sel_registerName("ruleid")]) {
+                @try { rid = ((id (*)(id, SEL))objc_msgSend)(e, sel_registerName("ruleid")); } @catch (id ex) { rid = nil; }
+            }
+        }
+        if (rc_isThreatRuleId(rid)) drop = YES;
+        if ([mn isKindOfClass:[NSString class]] && ([mn isEqualToString:@"isJailbreak"] || [mn isEqualToString:@"jailBreakReValidaiton"] || [mn isEqualToString:@"deviceBlockListing"] || [mn isEqualToString:@"isJailbreakV7"])) drop = YES;
+        if (![e isKindOfClass:[NSDictionary class]] && !rid && ![e isKindOfClass:[NSString class]] && ![e isKindOfClass:[NSNumber class]]) {
+            // Unknown model object: keep only if it has no threat marker.
+        }
+        if (!drop) [kept addObject:e];
+    }
+    return kept;
+}
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+__attribute__((unused)) static id rc_filterFinalScanData(id value) {
+    @try {
+        if (![value isKindOfClass:[NSData class]]) return value;
+        id obj = nil;
+        @try { obj = [NSKeyedUnarchiver unarchiveObjectWithData:(NSData *)value]; } @catch (id e) { return value; }
+        if ([obj isKindOfClass:[NSArray class]]) {
+            NSArray *f = rc_filteredRuleArray(obj);
+            if ([f count] != [(NSArray *)obj count]) {
+                NSData *d = [NSKeyedArchiver archivedDataWithRootObject:f];
+                if (d) {
+                    WLog(@"filtered finalScanList (%lu -> %lu)", (unsigned long)[(NSArray *)obj count], (unsigned long)[f count]);
+                    return d;
+                }
+            }
+        }
+    } @catch (id e) {
+        WLog(@"finalScanList filter error %@", [e description]);
+    }
+    return value;
+}
+#pragma clang diagnostic pop
+
+static void (*orig_rc_setObject)(id, SEL, id, id) = NULL;
+static void repl_rc_setObject(id self, SEL _cmd, id value, id key) {
+    @try {
+        if ([key isKindOfClass:[NSString class]]) {
+            NSString *k = (NSString *)key;
+            if ([k isEqualToString:@"All_RuleResult_Array"] || [k isEqualToString:@"default_Scan_RuleResult"] || [k isEqualToString:@"offLine_RuleResult_Array"]) {
+                id f = rc_filteredRuleArray(value);
+                if (f != value) { WLog(@"filtered %@ (%lu -> %lu)", k, (unsigned long)[(NSArray *)value count], (unsigned long)[(NSArray *)f count]); wra_logmsg("ruleFiltered", [k UTF8String]); }
+                value = f;
+            } else if ([k isEqualToString:@"finalScanList"]) {
+                NSData *empty = [NSKeyedArchiver archivedDataWithRootObject:@[] requiringSecureCoding:NO error:NULL];
+                if (empty) {
+                    WLog(@"filtered finalScanList (forced empty)");
+                    wra_logmsg("ruleFiltered", "finalScanList");
+                    value = empty;
+                }
+            } else if ([k isEqualToString:@"vulIDArray"]) {
+                value = @[];
+            }
+        }
+    } @catch (id e) {}
+    if (orig_rc_setObject) orig_rc_setObject(self, _cmd, value, key);
+}
+
+static void (*orig_rc_presentVC)(id, SEL, UIViewController *, BOOL, id) = NULL;
+static void repl_rc_presentVC(id self, SEL _cmd, UIViewController *vc, BOOL animated, id completion) {
+    @try {
+        NSString *cn = vc ? NSStringFromClass([vc class]) : @"";
+        if ([cn rangeOfString:@"AppProtecttAlert" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+            WLog(@"gate prevented %@", cn);
+            wra_logmsg("gatePrevented", "1");
+            return;
+        }
+    } @catch (id e) {}
+    if (orig_rc_presentVC) orig_rc_presentVC(self, _cmd, vc, animated, completion);
+}
+
+static id repl_rc_emptyArray(id self, SEL _cmd) { return @[]; }
+
+static void RCSanitizeRulePrefs(void) {
+    @try {
+        NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+        NSArray *keys = @[@"All_RuleResult_Array", @"default_Scan_RuleResult", @"offLine_RuleResult_Array"];
+        for (NSString *k in keys) {
+            id v = [ud objectForKey:k];
+            if ([v isKindOfClass:[NSArray class]]) {
+                NSArray *f = rc_filteredRuleArray(v);
+                if ([f count] != [(NSArray *)v count]) {
+                    [ud setObject:f forKey:k];
+                    WLog(@"prefs sanitized %@ (%lu -> %lu)", k, (unsigned long)[(NSArray *)v count], (unsigned long)[f count]);
+                }
+            }
+        }
+        id fsl = [ud objectForKey:@"finalScanList"];
+        if ([fsl isKindOfClass:[NSData class]] && [(NSData *)fsl length] > 0) {
+            NSData *empty = [NSKeyedArchiver archivedDataWithRootObject:@[] requiringSecureCoding:NO error:NULL];
+            if (empty) { [ud setObject:empty forKey:@"finalScanList"]; WLog(@"prefs sanitized finalScanList -> empty"); }
+        }
+        id vid = [ud objectForKey:@"vulIDArray"];
+        if ([vid isKindOfClass:[NSArray class]]) {
+            NSMutableArray *kept = [NSMutableArray array];
+            for (id x in (NSArray *)vid) if (!rc_isThreatRuleId(x)) [kept addObject:x];
+            if ([kept count] != [(NSArray *)vid count]) {
+                [ud setObject:kept forKey:@"vulIDArray"];
+                WLog(@"prefs sanitized vulIDArray -> %@", kept);
+            }
+        }
+        [ud synchronize];
+    } @catch (id e) {}
+}
+
+static void RCInstallGateAndResultHooks(void) {
+    @try {
+        RCHookInstRaw(objc_getClass("UIViewController"), "presentViewController:animated:completion:", (IMP)repl_rc_presentVC, (IMP *)&orig_rc_presentVC);
+        RCHookInstRaw(objc_getClass("NSUserDefaults"), "setObject:forKey:", (IMP)repl_rc_setObject, (IMP *)&orig_rc_setObject);
+        Class impl = objc_getClass("_TtC13AppProtecttXC25AppProtecttImplementation");
+        if (!impl) impl = objc_getClass("AppProtecttXC.AppProtecttImplementation");
+        if (impl) {
+            RCHookClassRaw(impl, "getAllScannedVulList", (IMP)repl_rc_emptyArray, NULL);
+            RCHookClassRaw(impl, "vulIDArray", (IMP)repl_rc_emptyArray, NULL);
+        } else {
+            WLog(@"result AppProtecttImplementation class not found");
+        }
+    } @catch (id ex) {
+        WLog(@"gate/result hook error %@", [ex description]);
+    }
+    for (int i = 0; i < 6; i++) {
+        int64_t delay = (i == 0) ? 1.0 : (i == 1 ? 2.0 : 3.0);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            @autoreleasepool { RCSanitizeRulePrefs(); }
+        });
+    }
+}
+
+static void RCInstallConcealHooks(void) {
+    @try {
+        RCHookInstRaw(objc_getClass("NSFileManager"), "fileExistsAtPath:", (IMP)repl_rc_fileExists, (IMP *)&orig_rc_fileExists);
+        RCHookInstRaw(objc_getClass("NSFileManager"), "fileExistsAtPath:isDirectory:", (IMP)repl_rc_fileExistsIsDir, (IMP *)&orig_rc_fileExistsIsDir);
+        RCHookInstRaw(objc_getClass("UIApplication"), "canOpenURL:", (IMP)repl_rc_canOpenURL, (IMP *)&orig_rc_canOpenURL);
+        void *h = dlsym(RTLD_DEFAULT, "_dyld_image_count");
+        if (h) { MSHookFunction(h, (void *)repl_rc_dyld_image_count, (void **)&orig_rc_dyld_image_count); WLog(@"conceal hooked _dyld_image_count"); }
+        else WLog(@"conceal missing _dyld_image_count");
+        h = dlsym(RTLD_DEFAULT, "_dyld_get_image_name");
+        if (h) { MSHookFunction(h, (void *)repl_rc_dyld_get_image_name, (void **)&orig_rc_dyld_get_image_name); WLog(@"conceal hooked _dyld_get_image_name"); }
+        else WLog(@"conceal missing _dyld_get_image_name");
+        h = dlsym(RTLD_DEFAULT, "fopen");
+        if (h) { MSHookFunction(h, (void *)repl_rc_fopen, (void **)&orig_rc_fopen); WLog(@"conceal hooked fopen"); }
+        else WLog(@"conceal missing fopen");
+        h = dlsym(RTLD_DEFAULT, "stat");
+        if (h) { MSHookFunction(h, (void *)repl_rc_stat, (void **)&orig_rc_stat); WLog(@"conceal hooked stat"); }
+        else WLog(@"conceal missing stat");
+        h = dlsym(RTLD_DEFAULT, "lstat");
+        if (h) { MSHookFunction(h, (void *)repl_rc_lstat, (void **)&orig_rc_lstat); WLog(@"conceal hooked lstat"); }
+        else WLog(@"conceal missing lstat");
+        h = dlsym(RTLD_DEFAULT, "access");
+        if (h) { MSHookFunction(h, (void *)repl_rc_access, (void **)&orig_rc_access); WLog(@"conceal hooked access"); }
+        else WLog(@"conceal missing access");
+    } @catch (id ex) {
+        WLog(@"conceal error %@", [ex description]);
+    }
+}
+
 __attribute__((constructor)) static void RCStart(void) {
     @autoreleasepool {
         WLog(@"ctor entered");
@@ -749,6 +1097,8 @@ __attribute__((constructor)) static void RCStart(void) {
         WLog(@"bid=%@", bid);
         if (![bid isEqualToString:@"org.cris.aikyam"]) return;
         @try {
+            RCInstallConcealHooks();
+            RCInstallGateAndResultHooks();
             WRHookInst(objc_getClass("CYFPomonDetection"), "isRooted", (IMP)wr_no);
             WRHookInst(objc_getClass("CYFPomonDetection"), "isDebuggerDetected", (IMP)wr_no);
             WRHookInst(objc_getClass("CYFPomonDetection"), "isEmulator", (IMP)wr_no);
@@ -784,7 +1134,7 @@ __attribute__((constructor)) static void RCStart(void) {
                 Class tc = objc_getClass("TweakCheck");
                 if (tc) {
                     Method m = class_getInstanceMethod(tc, sel_registerName("checkMethod"));
-                    if (m) { method_setImplementation(m, (IMP)wr_zeroInt); WLog(@"hooked TweakCheck checkMethod"); }
+                    if (m) { method_setImplementation(m, (IMP)wr_negOneInt); WLog(@"hooked TweakCheck checkMethod -> -1"); }
                     else WLog(@"missing TweakCheck checkMethod");
                 } else WLog(@"TweakCheck class ABSENT");
             } @catch (id ex) { WLog(@"TweakCheck hook error %@", [ex description]); }

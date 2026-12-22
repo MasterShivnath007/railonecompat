@@ -1,5 +1,5 @@
 #!/bin/sh
-# RailOneCompat postinst v0.22.1
+# RailOneCompat postinst v0.22.9
 # Finds the RailOne app by bundle id, backs up the original Runner once,
 # runs the helper which adds the LC_LOAD_DYLIB for /usr/lib/libRailOneCompat.dylib,
 # fixes the two chained-fixup ordinals, sets LC_ENCRYPTION_INFO_64 cryptid=0 and
@@ -23,7 +23,7 @@ log() {
     printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG" 2>/dev/null
 }
 
-log "=== RailOneCompat postinst v0.22.1 start ==="
+log "=== RailOneCompat postinst v0.22.9 start ==="
 
 # 0) v0.22.1: remove stale pre-rename WARailOneBypass leftovers (symlinks,
 # old logs/probes) and keep the TweakInject copy in sync with DynamicLibraries.
